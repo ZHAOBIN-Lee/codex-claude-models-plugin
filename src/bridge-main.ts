@@ -33,7 +33,8 @@ async function main() {
     subscription,
     account: signal => inspectSubscriptionAccount(cwd, runtime, undefined, signal)});
   const server = bridgeServer({token, run: accountModelRunner(state.models, subscription, legacy),
-    ...(state.openaiModels ? {openai: {models: new Set(state.openaiModels), forward: openaiForwarder()}} : {})});
+    ...(state.openaiModels ? {openai: {models: new Set(state.openaiModels), forward: openaiForwarder(),
+      retiredFallback: state.openaiModels.find(model => /^gpt-/.test(model))}} : {})});
   server.on('error', error => {console.error(`Bridge listen error: ${(error as NodeJS.ErrnoException).code ?? 'unknown'}`); process.exitCode = 1;});
   server.listen(state.port, '127.0.0.1');
   // Stopping no longer cuts off chats: new connections are refused at once, steps in flight finish, then the process exits.

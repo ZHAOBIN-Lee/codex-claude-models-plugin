@@ -73,6 +73,32 @@ test('plain-text agent messages from a Claude parent become input_text; real Ope
   assert.equal(portableAgentMessages(null), undefined);
 });
 
+test('a retired GPT model is forwarded as the current GPT model; unknown non-GPT models are still rejected', {timeout: 10000}, async t => {
+  const seen: {path: string; body: string}[] = [];
+  const server = bridgeServer({token: localToken, run: async () => claudeResult,
+    openai: {models: new Set(['gpt-test']), retiredFallback: 'gpt-test', forward: async request => {
+      seen.push({path: request.path, body: request.body.toString()}); return new Response('ok');}}});
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => {server.closeAllConnections(); server.close();});
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const body = JSON.stringify({model: 'gpt-5.5', input: [{role: 'user', content: '中文 "quoted"'}], reasoning: {effort: 'xhigh'}});
+  for (const route of ['/v1/responses', '/v1/responses/compact']) {
+    const res = await fetch(`${base}${route}`, {method: 'POST', headers: auth, body});
+    assert.equal(res.status, 200); await res.text();
+  }
+  assert.deepEqual(seen.map(s => s.path), ['/v1/responses', '/v1/responses/compact']);
+  for (const s of seen) {
+    const forwarded = JSON.parse(s.body);
+    assert.equal(forwarded.model, 'gpt-test');
+    assert.deepEqual(forwarded.input, [{role: 'user', content: '中文 "quoted"'}]);
+    assert.deepEqual(forwarded.reasoning, {effort: 'xhigh'});
+  }
+  const other = await fetch(`${base}/v1/responses`, {method: 'POST', headers: auth, body: JSON.stringify({model: 'o9-unknown', input: 'hi'})});
+  assert.equal(other.status, 400);
+  assert.match(await other.text(), /unknown_model/);
+  assert.equal(seen.length, 2);
+});
+
 test('the router forwards a Claude-spawned GPT sub-agent task as plain text', {timeout: 10000}, async t => {
   const seen: string[] = [];
   const server = bridgeServer({token: localToken, run: async () => claudeResult,

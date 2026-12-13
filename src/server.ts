@@ -14,7 +14,9 @@ export interface ServerOptions {
   // heavyTimeoutMs: stall limit for a large request (heavyBytes or more) or xhigh/max effort, where Opus can think for minutes before its first output.
   token: string; run: RunStep; timeoutMs?: number; compactionTimeoutMs?: number; maxStepMs?: number; heartbeatMs?: number; maxBytes?: number; concurrency?: number; queueMs?: number;
   heavyTimeoutMs?: number; heavyBytes?: number;
-  openai?: {models: ReadonlySet<string>; forward: ForwardOpenAI; idleTimeoutMs?: number};
+  // retiredFallback: current GPT model used when a chat still names a GPT model OpenAI no longer lists. Codex compacts
+  // with a chat's previous model before switching, so a retired model would otherwise block the chat for good.
+  openai?: {models: ReadonlySet<string>; forward: ForwardOpenAI; idleTimeoutMs?: number; retiredFallback?: string};
 }
 
 // Codex keeps inline images in the history as base64, so an image-heavy chat can pass 64 MB long before it nears
@@ -133,9 +135,13 @@ export function bridgeServer(options: ServerOptions) {
       const payload = await body(req, options.maxBytes ?? DEFAULT_MAX_BODY_BYTES);
       const model = payload.json && typeof payload.json === 'object' && 'model' in payload.json ? payload.json.model : undefined;
       if (typeof model !== 'string') throw new BridgeError(400, 'invalid_request', 'A model is required.');
-      if (options.openai?.models.has(model)) {
+      const retiredFallback = options.openai && !options.openai.models.has(model) && /^gpt-/.test(model)
+        ? options.openai.retiredFallback : undefined;
+      if (options.openai?.models.has(model) || retiredFallback) {
+        const json = retiredFallback ? {...(payload.json as Record<string, unknown>), model: retiredFallback} : payload.json;
+        const original = retiredFallback ? Buffer.from(JSON.stringify(json)) : payload.bytes;
         // A Claude parent writes plain text where OpenAI expects its own ciphertext; see portableAgentMessages.
-        await proxy(portableAgentMessages(payload.json) ?? payload.bytes);
+        await proxy(portableAgentMessages(json) ?? original);
         return;
       }
       if (!model.startsWith('claude-sdk-') && options.openai) throw new BridgeError(400, 'unknown_model', 'Model is not in the installed router catalog. Run install to refresh it.');
